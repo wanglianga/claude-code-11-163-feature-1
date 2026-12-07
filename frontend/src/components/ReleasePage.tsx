@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { api } from '../api'
-import type { ReleaseBatch } from '../types'
+import type { ReleaseBatch, TermReleaseGate } from '../types'
 import { prettyJson } from './shared'
 
 const LANGS = ['zh-CN', 'fr-FR']
@@ -10,6 +10,7 @@ export default function ReleasePage() {
   const [batches, setBatches] = useState<ReleaseBatch[]>([])
   const [detail, setDetail] = useState<ReleaseBatch | null>(null)
   const [pkg, setPkg] = useState<Awaited<ReturnType<typeof api.releasePackage>> | null>(null)
+  const [gate, setGate] = useState<TermReleaseGate | null>(null)
   const [error, setError] = useState('')
   const [info, setInfo] = useState('')
 
@@ -17,9 +18,21 @@ export default function ReleasePage() {
     setBatches(await api.listReleases())
   }, [])
 
+  const loadGate = useCallback(async () => {
+    try {
+      setGate(await api.termReleaseGate(language))
+    } catch {
+      setGate(null)
+    }
+  }, [language])
+
   useEffect(() => {
     load().catch((e) => setError(e.message))
   }, [load])
+
+  useEffect(() => {
+    loadGate()
+  }, [loadGate])
 
   async function createBatch() {
     setError('')
@@ -27,7 +40,7 @@ export default function ReleasePage() {
     try {
       const batch = await api.createRelease(language)
       setInfo(
-        `批次 ${batch.batch_no} 已生成：已批 ${batch.translated_count} 条，缺译回退 ${batch.fallback_count} 条（回退项已明确标识）`,
+        `批次 ${batch.batch_no} 已生成：已批 ${batch.translated_count} 条，缺译回退 ${batch.fallback_count} 条（回退项已明确标识）；术语清单已冻结 ${batch.term_manifest?.length ?? 0} 个概念版本`,
       )
       await load()
       setDetail(batch)
@@ -82,6 +95,15 @@ export default function ReleasePage() {
             批次快照逐键记录原文版本、语境与译文；生成后再改原文不影响该批次，新旧原文不会混入。
           </span>
         </div>
+        {gate && gate.has_term_data && (
+          <div className={`notice ${gate.ready ? 'ok' : 'err'}`} style={{ marginTop: 0 }}>
+            术语就绪闸门（{language}）：{gate.ready ? '扫描与显式两路线均已核实，可发布' : '未就绪，生成批次会被后端拦截'}
+            <span className="muted" style={{ marginLeft: 8 }}>
+              扫描 违规{gate.scan.violation_count}/阻塞{gate.scan.blocker_count} ；显式 违规{gate.explicit.violation_count}/阻塞{gate.explicit.blocker_count}
+              （无报错 ≠ 全部用法已核实）
+            </span>
+          </div>
+        )}
         <table>
           <thead>
             <tr>

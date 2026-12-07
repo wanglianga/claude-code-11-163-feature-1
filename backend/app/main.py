@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import select
@@ -13,8 +13,10 @@ from sqlalchemy.orm import Session
 
 from . import i18n_template as tpl
 from . import services as svc
+from . import term_services as tsvc
 from .config import LANGUAGES, PREFILL_STRATEGIES
 from .database import Base, engine, get_db
+from .deps import SESSIONS, get_current_user
 from .models import EventLog, MessageKey, ReleaseBatch, ReleaseItem, User
 from .schemas import (
     KeyCreateIn,
@@ -26,8 +28,9 @@ from .schemas import (
     ReviewIn,
     TranslationIn,
 )
+from .term_api import router as term_router
 
-app = FastAPI(title="产品本地化译审平台 API", version="1.0.0")
+app = FastAPI(title="产品本地化译审平台 API", version="1.1.0")
 
 app.add_middleware(
     CORSMiddleware,
@@ -36,9 +39,6 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-
-# 演示用会话：token -> username（内存态，重启失效；虚构平台不做生产级鉴权）。
-SESSIONS: dict[str, User] = {}
 
 
 @app.on_event("startup")
@@ -51,8 +51,13 @@ def _service_error_handler(_request, exc: svc.ServiceError) -> JSONResponse:
     return JSONResponse(status_code=exc.status_code, content={"detail": exc.message})
 
 
+@app.exception_handler(tsvc.TermError)
+def _term_error_handler(_request, exc: tsvc.TermError) -> JSONResponse:
+    return JSONResponse(status_code=exc.status_code, content={"detail": exc.message})
+
+
 def current_user(username: str | None = None) -> User:
-    """FastAPI 依赖：通过请求头 X-Username 识别当前登录用户（前端登录后保存）。"""
+    """通过 X-Username 识别当前登录用户（前端登录后保存）。"""
     if not username:
         raise HTTPException(401, "未登录")
     user = SESSIONS.get(username)
@@ -61,12 +66,7 @@ def current_user(username: str | None = None) -> User:
     return user
 
 
-# 用 Header 依赖包装
-from fastapi import Header  # noqa: E402
-
-
-def get_current_user(x_username: str | None = Header(default=None)) -> User:
-    return current_user(x_username)
+app.include_router(term_router)
 
 
 # ---------- 认证与常量 ----------

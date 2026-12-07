@@ -29,6 +29,8 @@ USERS = [
     ("rev", "小审（审核人）", "rev123", "reviewer"),
     # 同时具备译者与审核人角色，用于验证“审核人与译者同一账号”必须被阻断。
     ("dual", "双职账号（译+审）", "dual123", "translator,reviewer"),
+    # 术语负责人：概念/译法/禁用词批准、逐项例外；不参与普通译稿的译与审。
+    ("term", "术语负责人", "term123", "terminologist"),
 ]
 
 PAGES = [
@@ -188,7 +190,7 @@ def seed() -> None:
             )
         )
         db.commit()
-        print("seed: 完成（44 键 / 4 用户 / 2 页面）")
+        print("seed: 完成（44 键 / 5 用户 / 2 页面；术语 Port 演示数据由 /api/term/demo-fixture 按需载入）")
     finally:
         db.close()
 

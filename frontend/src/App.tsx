@@ -8,16 +8,24 @@ import ReviewPage from './components/ReviewPage'
 import ReleasePage from './components/ReleasePage'
 import SamplePagesPage from './components/SamplePagesPage'
 import EventsPage from './components/EventsPage'
+import TerminologyPage from './components/TerminologyPage'
+import UsageCoveragePage from './components/UsageCoveragePage'
+import TermTranslatorPage from './components/TermTranslatorPage'
 
-type NavKey = 'keys' | 'translator' | 'review' | 'release' | 'sample' | 'events'
+type NavKey =
+  | 'keys' | 'translator' | 'review' | 'release' | 'sample' | 'events'
+  | 'terms' | 'usage' | 'termtrans'
 
 const NAV: Array<{ key: NavKey; label: string; roles: Role[] }> = [
   { key: 'keys', label: '产品键编辑', roles: ['pm'] },
+  { key: 'usage', label: '用法确认与覆盖', roles: ['pm'] },
   { key: 'translator', label: '译者工作区', roles: ['translator'] },
+  { key: 'termtrans', label: '译者术语纠正', roles: ['translator'] },
   { key: 'review', label: '审核页面预览', roles: ['reviewer'] },
+  { key: 'terms', label: '概念术语治理', roles: ['terminologist'] },
   { key: 'release', label: '发布管理', roles: ['pm'] },
-  { key: 'sample', label: '虚构产品页面', roles: ['pm', 'translator', 'reviewer'] },
-  { key: 'events', label: '操作审计日志', roles: ['pm', 'translator', 'reviewer'] },
+  { key: 'sample', label: '虚构产品页面', roles: ['pm', 'translator', 'reviewer', 'terminologist'] },
+  { key: 'events', label: '操作审计日志', roles: ['pm', 'translator', 'reviewer', 'terminologist'] },
 ]
 
 export default function App() {
@@ -30,7 +38,10 @@ export default function App() {
   function handleLogin(u: LoginUser) {
     localStorage.setItem('i18n_user', JSON.stringify(u))
     setUser(u)
-    setNav(u.roles.includes('pm') ? 'keys' : u.roles.includes('translator') ? 'translator' : 'review')
+    if (u.roles.includes('terminologist')) setNav('terms')
+    else if (u.roles.includes('pm')) setNav('keys')
+    else if (u.roles.includes('translator')) setNav('translator')
+    else setNav('review')
   }
 
   async function handleLogout() {
@@ -74,8 +85,11 @@ export default function App() {
       </aside>
       <main className="main">
         {activeNav === 'keys' && <KeysPage />}
+        {activeNav === 'usage' && <UsageCoveragePage />}
         {activeNav === 'translator' && <TranslatorPage />}
+        {activeNav === 'termtrans' && <TermTranslatorPage />}
         {activeNav === 'review' && <ReviewPage />}
+        {activeNav === 'terms' && <TerminologyPage />}
         {activeNav === 'release' && <ReleasePage />}
         {activeNav === 'sample' && <SamplePagesPage />}
         {activeNav === 'events' && <EventsPage />}

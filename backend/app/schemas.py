@@ -127,3 +127,87 @@ class EventOut(BaseModel):
     target: str
     detail: str
     created_at: str
+
+
+# ---------- 概念术语治理 ----------
+
+class TermFormIn(BaseModel):
+    form: str
+    match_type: str = "word"  # word / exact
+    note: str = ""
+
+
+class TermLanguageRuleIn(BaseModel):
+    allowed_terms: list[str] = Field(default_factory=list)
+    forbidden_terms: list[str] = Field(default_factory=list)
+    note: str = ""
+
+
+class TermConceptIn(BaseModel):
+    name: str
+    explanation: str = ""
+    scope_pages: list[str] = Field(default_factory=list)
+    forms: list[TermFormIn]
+    rules: dict[str, TermLanguageRuleIn] = Field(default_factory=dict)
+
+
+class TermConceptUpdateIn(BaseModel):
+    name: str | None = None
+    explanation: str | None = None
+    scope_pages: list[str] | None = None
+    forms: list[TermFormIn] | None = None
+    rules: dict[str, TermLanguageRuleIn] | None = None
+
+
+class TermApproveIn(BaseModel):
+    reason: str = ""
+
+
+class TermAnnotateIn(BaseModel):
+    key_id: int
+    branch: str
+    start: int
+    end: int
+    concept_id: int
+
+
+class TermConfirmIn(BaseModel):
+    concept_id: int
+    note: str = ""
+
+
+class TermRejectIn(BaseModel):
+    note: str = ""
+
+
+class TermReattachIn(BaseModel):
+    branch: str
+    start: int
+    end: int
+
+
+class TermSegmentProposeIn(BaseModel):
+    language: str
+
+
+class TermSegmentManualIn(BaseModel):
+    language: str
+    segment_text: str
+
+
+class TermSegmentConfirmIn(BaseModel):
+    segment_text: str | None = None
+
+
+class TermExceptionIn(BaseModel):
+    concept_id: int
+    key_id: int
+    language: str
+    approved_text: str
+    reason: str
+    occurrence_id: int | None = None
+
+
+class TermCheckIn(BaseModel):
+    language: str
+    route: str  # scan / explicit

@@ -6,6 +6,13 @@ import type {
   ReleaseBatch,
   SamplePage,
   Stats,
+  TermCheckRun,
+  TermConcept,
+  TermCoverage,
+  TermException,
+  TermOccurrence,
+  TermReleaseGate,
+  TermUncovered,
   TranslationDto,
 } from './types'
 
@@ -157,4 +164,74 @@ export const api = {
     ),
 
   events: (limit = 100) => request<EventRow[]>(`/api/events?limit=${limit}`),
+
+  // ---------- 概念术语治理 ----------
+  loadDemoFixture: () =>
+    request<{ loaded: boolean; reason?: string }>('/api/term/demo-fixture', { method: 'POST' }),
+
+  listConcepts: () => request<TermConcept[]>('/api/term/concepts'),
+  createConcept: (payload: unknown) =>
+    request<TermConcept>('/api/term/concepts', { method: 'POST', body: JSON.stringify(payload) }),
+  updateConcept: (id: number, payload: unknown) =>
+    request<TermConcept>(`/api/term/concepts/${id}`, { method: 'PATCH', body: JSON.stringify(payload) }),
+  approveConcept: (id: number, reason: string) =>
+    request<TermConcept>(`/api/term/concepts/${id}/approve`, {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    }),
+
+  termScan: () => request<{ created_candidates: number }>('/api/term/scan', { method: 'POST' }),
+  termAnnotate: (payload: unknown) =>
+    request<TermOccurrence>('/api/term/annotate', { method: 'POST', body: JSON.stringify(payload) }),
+  termOccurrences: (params?: Record<string, string | number | undefined>) => {
+    const q = new URLSearchParams()
+    if (params) Object.entries(params).forEach(([k, v]) => v != null && v !== '' && q.set(k, String(v)))
+    const qs = q.toString()
+    return request<TermOccurrence[]>(`/api/term/occurrences${qs ? `?${qs}` : ''}`)
+  },
+  termConfirm: (id: number, concept_id: number, note = '') =>
+    request<TermOccurrence>(`/api/term/occurrences/${id}/confirm`, {
+      method: 'POST',
+      body: JSON.stringify({ concept_id, note }),
+    }),
+  termReject: (id: number, note: string) =>
+    request<TermOccurrence>(`/api/term/occurrences/${id}/reject`, {
+      method: 'POST',
+      body: JSON.stringify({ note }),
+    }),
+  termReattach: (id: number, branch: string, start: number, end: number) =>
+    request<TermOccurrence>(`/api/term/occurrences/${id}/reattach`, {
+      method: 'POST',
+      body: JSON.stringify({ branch, start, end }),
+    }),
+
+  termProposeSegment: (occurrenceId: number, language: string) =>
+    request<{ proposed: unknown[]; occurrence: TermOccurrence }>(
+      `/api/term/occurrences/${occurrenceId}/segments/propose`,
+      { method: 'POST', body: JSON.stringify({ language }) },
+    ),
+  termManualSegment: (occurrenceId: number, language: string, segment_text: string) =>
+    request<TermOccurrence>(`/api/term/occurrences/${occurrenceId}/segments/manual`, {
+      method: 'POST',
+      body: JSON.stringify({ language, segment_text }),
+    }),
+  termConfirmSegment: (segmentId: number, segment_text?: string) =>
+    request<TermOccurrence>(`/api/term/segments/${segmentId}/confirm`, {
+      method: 'POST',
+      body: JSON.stringify({ segment_text: segment_text ?? null }),
+    }),
+
+  listExceptions: () => request<TermException[]>('/api/term/exceptions'),
+  grantException: (payload: unknown) =>
+    request<TermException>('/api/term/exceptions', { method: 'POST', body: JSON.stringify(payload) }),
+  revokeException: (id: number) =>
+    request<TermException>(`/api/term/exceptions/${id}/revoke`, { method: 'POST' }),
+
+  termCoverage: (language: string) => request<TermCoverage>(`/api/term/coverage?language=${language}`),
+  termUncovered: (language: string) => request<TermUncovered[]>(`/api/term/uncovered?language=${language}`),
+  termRunCheck: (language: string, route: 'scan' | 'explicit') =>
+    request<TermCheckRun>('/api/term/checks', { method: 'POST', body: JSON.stringify({ language, route }) }),
+  termListChecks: () => request<Array<TermCheckRun & { id: number }>>('/api/term/checks'),
+  termReleaseGate: (language: string) =>
+    request<TermReleaseGate>(`/api/term/release-gate?language=${language}`),
 }

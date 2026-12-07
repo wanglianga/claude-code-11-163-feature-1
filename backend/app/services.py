@@ -10,6 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from . import i18n_template as tpl
+from . import term_services as tsvc
 from .config import LANGUAGES, ST_APPROVED, ST_DRAFT, ST_EMPTY, ST_SUBMITTED
 from .models import (
     EventLog,
@@ -206,13 +207,16 @@ def update_key(db: Session, actor: str, key_id: int, payload: dict[str, Any]) ->
             # 旧批准只对旧原文有效：重开审核，旧语言包快照不受影响。
             tr.status = ST_SUBMITTED
             reopened.append(f"{tr.language}:approved->submitted")
+    # 术语用法标注绑定旧原文码点：源文一改，旧范围一律失配，停止沿旧位置核查并交产品重挂。
+    drift_count = tsvc.mark_drift_on_source_change(db, mk.id, new_rev) if source_changed else 0
     log_event(
         db,
         actor,
         "key.revision",
         mk.key,
         f"revision={new_rev}; "
-        + ("; ".join(reopened) if reopened else "无已审译稿，草稿标记过期"),
+        + ("; ".join(reopened) if reopened else "无已审译稿，草稿标记过期")
+        + (f"; 术语标注失配={drift_count}，待产品重挂" if drift_count else ""),
     )
     db.commit()
     db.refresh(mk)
@@ -527,6 +531,19 @@ def list_suggestions(db: Session, language: str) -> list[dict[str, Any]]:
 def create_release(db: Session, actor: User, language: str) -> dict[str, Any]:
     if language not in LANGUAGES:
         raise ServiceError(422, f"不支持的目标语言 {language}")
+    # 术语就绪闸门：存在术语数据时，扫描与显式两条路线都必须真正就绪；
+    # 有待确认候选/失配/未覆盖/违规，就不能让该批宣称术语检查完成（无报错≠已核实）。
+    gate = tsvc.release_gate(db, language)
+    if not gate["ready"]:
+        scan_b = gate["scan"]["blockers"]
+        expl_b = gate["explicit"]["blockers"]
+        sample = (scan_b + expl_b)[:5]
+        raise ServiceError(
+            409,
+            "术语检查尚未就绪，禁止发布："
+            + "；".join(sample)
+            + (f"……共 {len(scan_b) + len(expl_b)} 项待处理" if len(scan_b) + len(expl_b) > 5 else ""),
+        )
     keys = list(
         db.scalars(
             select(MessageKey)
@@ -545,7 +562,8 @@ def create_release(db: Session, actor: User, language: str) -> dict[str, Any]:
         + uuid.uuid4().hex[:6]
     )
     batch = ReleaseBatch(
-        batch_no=batch_no, language=language, created_by=actor.username, total_keys=len(keys)
+        batch_no=batch_no, language=language, created_by=actor.username, total_keys=len(keys),
+        term_manifest=json.dumps(tsvc.build_term_manifest(db), ensure_ascii=False),
     )
     db.add(batch)
     db.flush()
@@ -624,6 +642,7 @@ def serialize_release(batch: ReleaseBatch) -> dict[str, Any]:
         "fallback_count": batch.fallback_count,
         "created_by": batch.created_by,
         "created_at": batch.created_at.isoformat(),
+        "term_manifest": json.loads(batch.term_manifest) if batch.term_manifest else [],
         "items": [
             {
                 "key": it.key,
@@ -659,6 +678,8 @@ def release_package(db: Session, batch_id: int) -> dict[str, Any]:
         "language": payload["language"],
         "messages": {it["key"]: it["target_template"] for it in payload["items"]},
         "fallback_keys": [it["key"] for it in payload["items"] if it["is_fallback"]],
+        # 发布包冻结当时术语规则版本；后续规则收窄不影响历史包。
+        "term_manifest": payload.get("term_manifest", []),
     }
 
 

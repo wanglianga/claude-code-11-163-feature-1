@@ -3,9 +3,10 @@ import { api, setUsername } from '../api'
 import type { LoginUser } from '../types'
 
 const ACCOUNTS = [
-  { username: 'pm', password: 'pm123', desc: '产品经理：键管理与发布' },
-  { username: 'trans', password: 'trans123', desc: '译者：工作区、预填、提交' },
+  { username: 'pm', password: 'pm123', desc: '产品经理：键管理、用法确认/覆盖、发布' },
+  { username: 'trans', password: 'trans123', desc: '译者：工作区、术语逐处片段确认与纠正' },
   { username: 'rev', password: 'rev123', desc: '审核人：页面样例预览、批准/退回' },
+  { username: 'term', password: 'term123', desc: '术语负责人：概念/译法/禁用词批准、逐项例外' },
   { username: 'dual', password: 'dual123', desc: '双职账号：验证译审同人阻断' },
 ]
 

@@ -179,6 +179,8 @@ class ReleaseBatch(Base):
     fallback_count: Mapped[int] = mapped_column(Integer, default=0)
     created_by: Mapped[str] = mapped_column(String(64))
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    # 术语规则快照清单（JSON）：逐概念记录发布时的已批准版本号，旧包永远保当时规则。
+    term_manifest: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     items: Mapped[list["ReleaseItem"]] = relationship(
         back_populates="batch", cascade="all, delete-orphan"
@@ -203,3 +205,238 @@ class ReleaseItem(Base):
     reviewer: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
     batch: Mapped[ReleaseBatch] = relationship(back_populates="items")
+
+
+# ===================== 概念术语治理 =====================
+# 设计要点：
+# - 词形相同不是语义相同的证据：Port 在网络语境是“端口”，在旅游语境是“港口”，
+#   分属两个稳定概念（TermConcept），同一概念可登记多个明确原文写法（TermForm）。
+# - 检查只落在“消息键内具体一处原文用法（TermOccurrence）+ 对应译稿片段（TermTargetSegment）”，
+#   绝不做全局替换；同句两个同形异义 Port 是两条独立用法。
+# - 术语条目经负责人批准后冻结成只读版本快照（TermRuleVersion），正式检查只认已批准版本；
+#   发布批次再把当时版本号写入清单，旧包永远保当时规则，规则收窄只生成逐项候选不静默换字。
+# - 每条例外（TermException）只对“一个键 + 一种语言 + 一个概念”生效，不能一条解释解除全库禁用。
+
+
+class TermConcept(Base):
+    """术语概念：稳定概念号 + 解释 + 适用产品范围。同形异义拆成不同概念。"""
+
+    __tablename__ = "term_concepts"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    concept_no: Mapped[str] = mapped_column(String(32), unique=True, index=True)  # 稳定概念号，如 CONC-0001
+    name: Mapped[str] = mapped_column(String(128))  # 概念短名
+    explanation: Mapped[str] = mapped_column(Text, default="")
+    # 适用产品范围：页面 code 列表（JSON 数组字符串）；空数组表示不限制页面（仍以逐处确认为准）。
+    scope_pages: Mapped[str] = mapped_column(Text, default="[]")
+    status: Mapped[str] = mapped_column(String(16), default="draft", index=True)  # draft / approved / archived
+    current_version: Mapped[int] = mapped_column(Integer, default=0)  # 0=尚未批准过
+    created_by: Mapped[str] = mapped_column(String(64))
+    approved_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
+
+    forms: Mapped[list["TermForm"]] = relationship(
+        back_populates="concept", cascade="all, delete-orphan"
+    )
+    rules: Mapped[list["TermLanguageRule"]] = relationship(
+        back_populates="concept", cascade="all, delete-orphan"
+    )
+    versions: Mapped[list["TermRuleVersion"]] = relationship(
+        back_populates="concept", cascade="all, delete-orphan"
+    )
+
+
+class TermForm(Base):
+    """概念登记的明确原文写法（一个概念可有多个词形；同词形也可被不同概念登记）。"""
+
+    __tablename__ = "term_forms"
+    __table_args__ = (UniqueConstraint("concept_id", "form", name="uq_term_concept_form"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    concept_id: Mapped[int] = mapped_column(ForeignKey("term_concepts.id"), index=True)
+    form: Mapped[str] = mapped_column(String(128), index=True)  # 精确词形，如 Port
+    match_type: Mapped[str] = mapped_column(String(16), default="word")  # word（整词，大小写不敏感）/ exact（精确子串）
+    note: Mapped[str] = mapped_column(Text, default="")
+
+    concept: Mapped[TermConcept] = relationship(back_populates="forms")
+
+
+class TermLanguageRule(Base):
+    """某概念在某目标语言的现行规则：允许译法与禁用词。批准后由快照固化，本表只存最新编辑态。"""
+
+    __tablename__ = "term_language_rules"
+    __table_args__ = (
+        UniqueConstraint("concept_id", "language", name="uq_term_concept_language"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    concept_id: Mapped[int] = mapped_column(ForeignKey("term_concepts.id"), index=True)
+    language: Mapped[str] = mapped_column(String(16), index=True)
+    # JSON 数组字符串：允许译法，如 ["端口"]；一个概念可登记多个合法译法。
+    allowed_terms: Mapped[str] = mapped_column(Text, default="[]")
+    # JSON 数组字符串：禁用词，如 ["接口号"]。
+    forbidden_terms: Mapped[str] = mapped_column(Text, default="[]")
+    note: Mapped[str] = mapped_column(Text, default="")
+
+    concept: Mapped[TermConcept] = relationship(back_populates="rules")
+
+
+class TermRuleVersion(Base):
+    """术语规则的只读批准快照。正式检查与发布清单只引用具体版本号，规则收窄不影响历史包。"""
+
+    __tablename__ = "term_rule_versions"
+    __table_args__ = (
+        UniqueConstraint("concept_id", "version", name="uq_term_concept_version"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    concept_id: Mapped[int] = mapped_column(ForeignKey("term_concepts.id"), index=True)
+    version: Mapped[int] = mapped_column(Integer)
+    name: Mapped[str] = mapped_column(String(128))
+    explanation: Mapped[str] = mapped_column(Text, default="")
+    scope_pages: Mapped[str] = mapped_column(Text, default="[]")
+    # 完整快照：{forms:[{form,match_type}], rules:{lang:{allowed:[],forbidden:[]}}}
+    snapshot: Mapped[str] = mapped_column(Text)
+    approved_by: Mapped[str] = mapped_column(String(64))
+    reason: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+    concept: Mapped[TermConcept] = relationship(back_populates="versions")
+
+
+class TermOccurrence(Base):
+    """消息键当前原文里的一处术语用法（码点范围）。两条路线共用：
+    scan 路线先建 pending_candidate，explicit 路线直接建 active；同句同形异义是各自独立的一行。"""
+
+    __tablename__ = "term_occurrences"
+    __table_args__ = (
+        UniqueConstraint("key_id", "revision", "branch", "start", "end", name="uq_term_occurrence_span"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    key_id: Mapped[int] = mapped_column(ForeignKey("message_keys.id"), index=True)
+    revision: Mapped[int] = mapped_column(Integer, index=True)  # 标注时的原文版本
+    branch: Mapped[str] = mapped_column(String(16), default="text")  # text / one / other
+    # Python 字符串下标（码点），半开区间 [start,end)；源文前插字会使摘录失配。
+    start: Mapped[int] = mapped_column(Integer)
+    end: Mapped[int] = mapped_column(Integer)
+    excerpt: Mapped[str] = mapped_column(Text)  # 标注时该范围摘录，用于失配校验
+    context_text: Mapped[str] = mapped_column(Text, default="")  # 所在分支整句，便于人工判断
+    matched_form: Mapped[str] = mapped_column(String(128))  # 命中的登记词形
+    route: Mapped[str] = mapped_column(String(16), index=True)  # scan / explicit
+    # pending_candidate（扫描待确认）/ active（已核语义，正式检查只看它）/
+    # rejected（人工判定为同形普通词）/ broken（源文变化致范围失配，待产品重挂）
+    status: Mapped[str] = mapped_column(String(24), default="pending_candidate", index=True)
+    concept_id: Mapped[int | None] = mapped_column(ForeignKey("term_concepts.id"), nullable=True, index=True)
+    confirmed_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    decision_note: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
+
+    segments: Mapped[list["TermTargetSegment"]] = relationship(
+        back_populates="occurrence", cascade="all, delete-orphan"
+    )
+
+
+class TermTargetSegment(Base):
+    """一处用法在某语言译稿里“明确划出/经译者确认”的对应译文片段。
+    检查只针对该片段，消息别处恰好出现允许词不能掩盖本处仍错。"""
+
+    __tablename__ = "term_target_segments"
+    __table_args__ = (
+        UniqueConstraint("occurrence_id", "language", name="uq_term_segment_occ_lang"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    occurrence_id: Mapped[int] = mapped_column(ForeignKey("term_occurrences.id"), index=True)
+    language: Mapped[str] = mapped_column(String(16), index=True)
+    segment: Mapped[str] = mapped_column(Text)  # 明确划出的译文片段（译稿子串）
+    confirmed_by: Mapped[str | None] = mapped_column(String(64), nullable=True)  # 译者确认署名
+    # pending（待译者确认对应关系）/ confirmed（已确认，可正式核查）
+    status: Mapped[str] = mapped_column(String(16), default="pending", index=True)
+    # 确认/核查时所依据的概念规则版本；概念批准新版本后旧值视为过期，须逐项再确认。
+    rule_version: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
+
+    occurrence: Mapped[TermOccurrence] = relationship(back_populates="segments")
+
+
+class TermException(Base):
+    """逐项例外：只对“一个键 + 一种语言 + 一个概念”生效（可再限定到具体用法）。
+    不能一条解释解除全库禁用；撤销后规则立即重新适用。"""
+
+    __tablename__ = "term_exceptions"
+    __table_args__ = (
+        UniqueConstraint(
+            "concept_id", "key_id", "language", "occurrence_id", name="uq_term_exception"
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    concept_id: Mapped[int] = mapped_column(ForeignKey("term_concepts.id"), index=True)
+    key_id: Mapped[int] = mapped_column(ForeignKey("message_keys.id"), index=True)
+    occurrence_id: Mapped[int | None] = mapped_column(
+        ForeignKey("term_occurrences.id"), nullable=True
+    )  # 可空=键级例外（仍只限该键该语言该概念）
+    language: Mapped[str] = mapped_column(String(16), index=True)
+    approved_text: Mapped[str] = mapped_column(Text)  # 被特批的品牌写法/译文片段
+    reason: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(16), default="active", index=True)  # active / revoked
+    approved_by: Mapped[str] = mapped_column(String(64))
+    rule_version: Mapped[int] = mapped_column(Integer)  # 批准例外时的概念规则版本
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class TermCheckRun(Base):
+    """一次术语检查的汇总（按语言）。结论严格区分：无报错 ≠ 全部用法已核实。"""
+
+    __tablename__ = "term_check_runs"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    language: Mapped[str] = mapped_column(String(16), index=True)
+    route: Mapped[str] = mapped_column(String(16))  # scan / explicit
+    active_usages: Mapped[int] = mapped_column(Integer, default=0)
+    findings_count: Mapped[int] = mapped_column(Integer, default=0)
+    # 未完成项：待确认候选 / 失配 / 待确认片段 / 缺片段 / 无已批规则
+    pending_count: Mapped[int] = mapped_column(Integer, default=0)
+    ready: Mapped[bool] = mapped_column(Boolean, default=False)  # 仅当全部用法已核且无违规才为真
+    blockers: Mapped[str] = mapped_column(Text, default="[]")  # JSON 数组：未就绪原因
+    run_by: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+
+    findings: Mapped[list["TermCheckFinding"]] = relationship(
+        back_populates="run", cascade="all, delete-orphan"
+    )
+
+
+class TermCheckFinding(Base):
+    """单条检查命中：可定位到概念、具体用法（消息键+码点）和不合规词。"""
+
+    __tablename__ = "term_check_findings"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    run_id: Mapped[int] = mapped_column(ForeignKey("term_check_runs.id"), index=True)
+    language: Mapped[str] = mapped_column(String(16))
+    concept_id: Mapped[int] = mapped_column(ForeignKey("term_concepts.id"))
+    concept_no: Mapped[str] = mapped_column(String(32))
+    concept_name: Mapped[str] = mapped_column(String(128))
+    key_id: Mapped[int] = mapped_column(ForeignKey("message_keys.id"))
+    key: Mapped[str] = mapped_column(String(128))
+    occurrence_id: Mapped[int] = mapped_column(ForeignKey("term_occurrences.id"))
+    branch: Mapped[str] = mapped_column(String(16))
+    rule_version: Mapped[int] = mapped_column(Integer)
+    severity: Mapped[str] = mapped_column(String(16))  # violation（禁用词/越界）/ uncovered（未覆盖）
+    status: Mapped[str] = mapped_column(String(16), default="open", index=True)  # open / resolved
+    # 命中的不合规词或问题说明，如“禁用词‘接口号’”
+    bad_term: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    message: Mapped[str] = mapped_column(Text)
+    source_excerpt: Mapped[str] = mapped_column(Text)
+    target_segment: Mapped[str | None] = mapped_column(Text, nullable=True)
+    allowed_terms: Mapped[str] = mapped_column(Text, default="[]")
+    forbidden_terms: Mapped[str] = mapped_column(Text, default="[]")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+    run: Mapped[TermCheckRun] = relationship(back_populates="findings")
